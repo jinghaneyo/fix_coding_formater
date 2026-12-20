@@ -1,0 +1,23 @@
+{
+  "name": "fixfmt",
+  "displayName": "FixFmt",
+  "description": "AI와 네트워크 없이 개인 스타일로 코드를 정렬합니다. Windows x64 전용입니다.",
+  "version": "0.1.0",
+  "publisher": "local",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": ["Formatters"],
+  "activationEvents": ["onStartupFinished"],
+  "main": "./extension.cjs",
+  "extensionKind": ["workspace"],
+  "os": ["win32"],
+  "cpu": ["x64"],
+  "capabilities": {
+    "virtualWorkspaces": false,
+    "untrustedWorkspaces": {
+      "supported": true
+    }
+  }
+}

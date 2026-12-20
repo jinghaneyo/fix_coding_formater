@@ -1,0 +1,9 @@
+**/*
+!package.json
+!extension.cjs
+!README.md
+!LICENSE.txt
+!extensions.json
+!THIRD_PARTY_NOTICES.txt
+!bin/
+!bin/fixfmt.exe

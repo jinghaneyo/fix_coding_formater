@@ -1,0 +1,6 @@
+node_modules/
+dist/
+vscode/bin/
+vscode/extensions.json
+vscode/THIRD_PARTY_NOTICES.txt
+vscode/LICENSE.txt
