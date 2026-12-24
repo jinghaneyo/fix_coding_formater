@@ -33,8 +33,6 @@ const excludedDirectories = new Set([
   'target',
   'vendor',
   '.venv',
-  'venv',
-  'env',
   '.env',
   '__pycache__',
   '.cache',
@@ -50,7 +48,9 @@ const excludedDirectories = new Set([
   '.parcel-cache',
 ]);
 // 프로젝트 폴더 이름으로도 쓰여 직접 지정하면 순회하는 이름이다. 나머지 제외 폴더는 항상 건너뛴다.
-const explicitDirectories = new Set(['build', 'dist', 'target', 'env']);
+const explicitDirectories = new Set(['build', 'dist', 'target']);
+// 소스 폴더 이름으로도 흔해서 가상 환경 표식이 있을 때만 건너뛴다.
+const virtualEnvNames = new Set(['env', 'venv']);
 const lockNames = new Set([
   'package-lock.json',
   'npm-shrinkwrap.json',
@@ -124,6 +124,33 @@ function decodeSource(bytes, filename) {
   }
 }
 
+// 파일 내용이 섞인 diff와 오류문의 제어 문자가 터미널 화면을 조작하지 못하도록 \x1b 같은 글자로 바꿔 출력한다.
+function print(stream, text) {
+  stream.write(
+    text.replace(
+      /\r(?!\n)|[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g,
+      (char) => `\\x${char.charCodeAt(0).toString(16).padStart(2, '0')}`,
+    ),
+  );
+}
+
+async function exists(filename) {
+  try {
+    await fs.lstat(filename);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function isVirtualEnv(directory) {
+  return (
+    virtualEnvNames.has(path.basename(directory).toLowerCase()) &&
+    ((await exists(path.join(directory, 'pyvenv.cfg'))) ||
+      (await exists(path.join(directory, 'conda-meta'))))
+  );
+}
+
 function excluded(filename, isDirectory, explicit = false) {
   const basename = path.basename(filename).toLowerCase();
   if (isDirectory) {
@@ -162,13 +189,14 @@ function isIgnored(filename, isDirectory, rules) {
   return ignored;
 }
 
-async function ancestorRules(directory) {
+// Git처럼 저장소 루트(.git이 있는 폴더)보다 위의 .gitignore는 읽지 않는다. 저장소 밖이면 드라이브 루트까지 읽는다.
+async function ancestorRules(target) {
   const ancestors = [];
-  let current = directory;
-  while (true) {
-    ancestors.unshift(current);
+  let current = target;
+  while (!(await exists(path.join(current, '.git')))) {
     const parent = path.dirname(current);
     if (parent === current) break;
+    ancestors.unshift(parent);
     current = parent;
   }
   let rules = [];
@@ -182,10 +210,18 @@ async function* walk(filename, rules, explicit = false) {
   const directory = info.isDirectory();
   if (excluded(filename, directory, explicit) || isIgnored(filename, directory, rules)) return;
   if (directory) {
+    if (await isVirtualEnv(filename)) return;
     const nestedRules = await addIgnore(filename, rules);
     const entries = await fs.readdir(filename);
     entries.sort();
-    for (const entry of entries) yield* walk(path.join(filename, entry), nestedRules);
+    for (const entry of entries) {
+      try {
+        yield* walk(path.join(filename, entry), nestedRules);
+      } catch (error) {
+        // 하위 항목 하나를 읽지 못해도 같은 대상의 나머지 파일은 계속 처리한다.
+        yield error;
+      }
+    }
   } else if (info.isFile()) {
     if (supports(filename)) yield filename;
     else if (explicit) throw new Error(`${filename}: 지원하지 않는 파일 형식입니다.`);
@@ -217,6 +253,12 @@ async function writeSafely(filename, original, originalInfo, output) {
     await handle.sync();
     await handle.close();
     handle = undefined;
+    // 인터넷에서 받은 파일 표시를 새 파일로 옮겨 Windows 보안 경고가 사라지지 않게 한다.
+    // 표시가 없거나 대체 데이터 스트림을 지원하지 않는 볼륨이면 읽기가 실패하며 옮길 것이 없다.
+    if (process.platform === 'win32') {
+      const zone = await fs.readFile(`${filename}:Zone.Identifier`).catch(() => null);
+      if (zone) await fs.writeFile(`${temporary}:Zone.Identifier`, zone);
+    }
     const currentInfo = await fs.lstat(filename);
     if (
       currentInfo.isSymbolicLink() ||
@@ -252,11 +294,11 @@ async function formatFile(filename, options) {
   if (options.write) {
     await fs.access(filename, constants.W_OK);
     await writeSafely(filename, bytes, info, output);
-    process.stdout.write(`정렬: ${filename}\n`);
+    print(process.stdout, `정렬: ${filename}\n`);
   } else if (options.check) {
-    process.stdout.write(`변경 필요: ${filename}\n`);
+    print(process.stdout, `변경 필요: ${filename}\n`);
   } else {
-    process.stdout.write(createTwoFilesPatch(filename, filename, source, output));
+    print(process.stdout, createTwoFilesPatch(filename, filename, source, output));
   }
   return true;
 }
@@ -302,28 +344,40 @@ async function main() {
   if (!options.paths.length) throw new Error('정렬할 파일 또는 폴더 경로를 지정하세요.');
   let changed = false;
   let failed = false;
+  const fail = (message) => {
+    failed = true;
+    print(process.stderr, `오류: ${message}\n`);
+  };
   const seen = new Set();
   for (const target of options.paths) {
     const absolute = path.resolve(target);
+    let found = false;
     try {
-      const rules = await ancestorRules(path.dirname(absolute));
-      for await (const filename of walk(absolute, rules, true)) {
-        const key = process.platform === 'win32' ? filename.toLowerCase() : filename;
+      const rules = await ancestorRules(absolute);
+      for await (const entry of walk(absolute, rules, true)) {
+        // 읽기 오류를 보고한 대상에는 '처리할 파일 없음' 안내를 덧붙이지 않는다.
+        found = true;
+        if (entry instanceof Error) {
+          fail(entry.message);
+          continue;
+        }
+        const key = process.platform === 'win32' ? entry.toLowerCase() : entry;
         if (seen.has(key)) continue;
         seen.add(key);
         try {
-          changed = (await formatFile(filename, options)) || changed;
+          changed = (await formatFile(entry, options)) || changed;
         } catch (error) {
-          failed = true;
-          const detail = error.message.includes(filename)
-            ? error.message
-            : `${filename}: ${error.message}`;
-          process.stderr.write(`오류: ${detail}\n`);
+          fail(error.message.includes(entry) ? error.message : `${entry}: ${error.message}`);
         }
       }
+      if (!found) {
+        print(
+          process.stderr,
+          `안내: ${absolute}: 처리할 파일이 없습니다(지원 형식 없음 또는 .gitignore·제외 폴더·가상 환경·잠금 파일·*.min.*·심볼릭 링크 규칙).\n`,
+        );
+      }
     } catch (error) {
-      failed = true;
-      process.stderr.write(`오류: ${error.message}\n`);
+      fail(error.message);
     }
   }
   return failed ? 2 : options.check && changed ? 1 : 0;
@@ -334,6 +388,6 @@ main()
     process.exitCode = code;
   })
   .catch((error) => {
-    process.stderr.write(`오류: ${error.message}\n`);
+    print(process.stderr, `오류: ${error.message}\n`);
     process.exitCode = 2;
   });

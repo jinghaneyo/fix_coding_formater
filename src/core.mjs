@@ -152,8 +152,9 @@ export async function formatText(source, filename, overrides = {}) {
   }
   const eol = input.match(/\r?\n/)?.[0] ?? '\n';
   const normalize = (s) => s.replaceAll('\r\n', '\n');
+  let parser = id;
   const once = async (text) => {
-    const result = await render(text, id, ext, options);
+    const result = await render(text, parser, ext, options);
     if (!result?.trim() || result.includes('\0'))
       throw new Error('엔진 출력이 비어 있거나 올바르지 않습니다.');
     const lf = normalize(result);
@@ -164,7 +165,15 @@ export async function formatText(source, filename, overrides = {}) {
     return lf.endsWith('\n') ? lf : lf + '\n';
   };
   const original = normalize(input);
-  const formatted = await once(original);
+  let formatted;
+  try {
+    formatted = await once(original);
+  } catch (error) {
+    // 주석이 든 일반 .json은 주석을 보존하는 JSONC 방식으로 다시 정렬한다. 설정은 json 언어 설정을 그대로 쓴다.
+    if (id !== 'json' || !/^Comment is not allowed in JSON/.test(error.message)) throw error;
+    parser = 'jsonc';
+    formatted = await once(original);
+  }
   const fragile = fragileSyntax[id];
   if (fragile && original.match(fragile)?.length !== formatted.match(fragile)?.length) {
     throw new Error(

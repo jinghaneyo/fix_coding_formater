@@ -123,10 +123,15 @@ test('Vue 내부의 TypeScript와 주석이 있는 프로젝트 설정을 처리
   const vue = '<script setup lang="ts">const n:number=42</script>';
   assert.match(await formatText(vue, join(dir, 'App.vue')), /const n: number = 42;/);
   const json = '{\n// 주석\n"strict":true,\n}';
-  for (const name of ['tsconfig.app.json', '.vscode/settings.json']) {
+  for (const name of ['tsconfig.app.json', '.vscode/settings.json', 'devcontainer.json']) {
     assert.match(await formatText(json, join(dir, name)), /\/\/ 주석\n  "strict": true\n/);
   }
-  await assert.rejects(formatText(json, join(dir, 'strict.json')));
+  // 이름으로 JSONC를 알 수 없는 .json은 주석이 있어도 json 언어 설정을 따른다.
+  const sub = join(dir, 'json4');
+  await mkdir(sub);
+  await writeFile(join(sub, '.fixfmt.json'), '{"languages":{"json":{"indentSize":4}}}');
+  assert.match(await formatText(json, join(sub, 'a.json')), /\/\/ 주석\n    "strict": true\n/);
+  assert.equal(await formatText('{"a":1}', join(dir, 'plain.json')), '{\n  "a": 1\n}\n');
 });
 
 test('clang-format이 깨뜨리는 C#·Java 구문은 거부하고 같은 문자가 보존되면 정렬한다', async (t) => {

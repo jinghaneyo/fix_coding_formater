@@ -94,7 +94,91 @@ test('직접 지정한 build 폴더와 min.js는 검사하고 node_modules는 �
   const dependencies = run(root, ['--check', 'node_modules']);
   assert.equal(dependencies.status, 0, dependencies.stderr);
   assert.equal(dependencies.stdout, '');
+  assert.match(dependencies.stderr, /처리할 파일이 없습니다/);
 });
+
+test('상위 .gitignore는 저장소 루트까지만 읽고 저장소 밖에서는 계속 적용한다', async (t) => {
+  const outer = await workspace(t);
+  const repo = path.join(outer, 'repo');
+  await fs.mkdir(path.join(repo, '.git'), { recursive: true });
+  await fs.mkdir(path.join(repo, 'src', 'gen'), { recursive: true });
+  await fs.mkdir(path.join(outer, 'other'));
+  await fs.writeFile(path.join(outer, '.gitignore'), '*.js\n');
+  await fs.writeFile(path.join(repo, '.gitignore'), 'src/skip.js\nsrc/gen/\n');
+  for (const relative of [
+    'repo/src/app.js',
+    'repo/src/skip.js',
+    'repo/src/gen/out.js',
+    'other/x.js',
+  ]) {
+    await fs.writeFile(path.join(outer, relative), unformatted);
+  }
+  for (const target of ['.', 'src', 'src/app.js']) {
+    const result = run(repo, ['--check', target]);
+    assert.equal(result.status, 1, target + result.stderr);
+    assert.match(result.stdout, /app\.js/, target);
+    assert.doesNotMatch(result.stdout, /skip\.js|out\.js/, target);
+  }
+  for (const [cwd, target] of [
+    [repo, 'src/skip.js'],
+    [repo, 'src/gen'],
+    [outer, 'other'],
+    [outer, 'other/x.js'],
+  ]) {
+    const result = run(cwd, ['--check', target]);
+    assert.equal(result.status, 0, target + result.stderr);
+    assert.equal(result.stdout, '', target);
+  }
+});
+
+test('env·venv 폴더는 가상 환경 표식이 있을 때만 건너뛴다', async (t) => {
+  const directory = await workspace(t);
+  const files = {
+    'src/env/config.js': unformatted,
+    'env/pyvenv.cfg': 'home = C:\\Python\n',
+    'env/Lib/site.js': unformatted,
+    'venv/conda-meta/history': '',
+    'venv/tool.js': unformatted,
+  };
+  for (const [relative, content] of Object.entries(files)) {
+    await fs.mkdir(path.dirname(path.join(directory, relative)), { recursive: true });
+    await fs.writeFile(path.join(directory, relative), content);
+  }
+  const result = run(directory, ['--check', '.']);
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stdout, /config\.js/);
+  assert.doesNotMatch(result.stdout, /site\.js|tool\.js/);
+  const explicit = run(directory, ['--check', 'env']);
+  assert.equal(explicit.status, 0, explicit.stderr);
+  assert.equal(explicit.stdout, '');
+});
+
+test(
+  '하위 폴더를 읽지 못해도 나머지 파일을 처리하고 오류를 보고한다',
+  { skip: process.platform !== 'win32' && 'Windows ACL로 읽기 거부를 재현한다' },
+  async (t) => {
+    const directory = await workspace(t);
+    // a-only가 b.js보다 먼저 순회되어야 오류 뒤에도 계속 처리하는지 확인할 수 있다.
+    const locked = path.join(directory, 'a-only', 'locked');
+    await fs.mkdir(locked, { recursive: true });
+    await fs.writeFile(path.join(locked, 'inner.js'), unformatted);
+    await fs.writeFile(path.join(directory, 'b.js'), unformatted);
+    // Everyone(S-1-1-0)의 폴더 목록 읽기를 거부한다. 정리 전에 반드시 되돌려야 삭제할 수 있다.
+    const icacls = (...args) => spawnSync('icacls', [locked, ...args], { windowsHide: true });
+    assert.equal(icacls('/deny', '*S-1-1-0:(RD)').status, 0);
+    try {
+      const result = run(directory, ['--check', '.']);
+      assert.equal(result.status, 2, result.stderr);
+      assert.match(result.stderr, /locked/);
+      assert.match(result.stdout, /b\.js/);
+      const onlyLocked = run(directory, ['--check', 'a-only']);
+      assert.equal(onlyLocked.status, 2, onlyLocked.stderr);
+      assert.doesNotMatch(onlyLocked.stderr, /처리할 파일이 없습니다/);
+    } finally {
+      icacls('/remove:d', '*S-1-1-0');
+    }
+  },
+);
 
 test('stdin은 전달한 경로의 파일을 읽지 않고 정렬 결과만 반환한다', async (t) => {
   const directory = await workspace(t);
@@ -143,6 +227,33 @@ test('데이터를 포함하는 구문과 혼합 줄바꿈은 쓰기 시 원본 
     assert.deepEqual(await fs.readFile(file), Buffer.from(input));
   }
 });
+
+test('미리보기 diff와 오류문은 파일 속 제어 문자를 글자로 바꿔 출력한다', async (t) => {
+  const directory = await workspace(t);
+  await fs.writeFile(path.join(directory, 'escape.js'), 'const a="\x1b[2J\x9b";\n');
+  await fs.writeFile(path.join(directory, 'broken.js'), 'const = "\x1b[2J";\n');
+  const result = run(directory, ['escape.js', 'broken.js']);
+  assert.equal(result.status, 2, result.stderr);
+  assert.doesNotMatch(result.stdout + result.stderr, /[\x1b\x9b]/);
+  assert.match(result.stdout, /\\x1b\[2J\\x9b/);
+  assert.match(result.stderr, /\\x1b\[2J/);
+});
+
+test(
+  '쓰기 후에도 인터넷에서 받은 파일 표시를 유지한다',
+  { skip: process.platform !== 'win32' && 'NTFS 대체 데이터 스트림을 사용한다' },
+  async (t) => {
+    const directory = await workspace(t);
+    const filename = path.join(directory, 'download.js');
+    const zone = '[ZoneTransfer]\r\nZoneId=3\r\n';
+    await fs.writeFile(filename, unformatted);
+    await fs.writeFile(`${filename}:Zone.Identifier`, zone);
+    const result = run(directory, ['--write', 'download.js']);
+    assert.equal(result.status, 0, result.stderr);
+    assert.notEqual(await fs.readFile(filename, 'utf8'), unformatted);
+    assert.equal(await fs.readFile(`${filename}:Zone.Identifier`, 'utf8'), zone);
+  },
+);
 
 test('도움말, 버전, 목록, 설정 생성과 잘못된 옵션을 처리한다', async (t) => {
   const directory = await workspace(t);
