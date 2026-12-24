@@ -129,6 +129,24 @@ test('Vue 내부의 TypeScript와 주석이 있는 프로젝트 설정을 처리
   await assert.rejects(formatText(json, join(dir, 'strict.json')));
 });
 
+test('clang-format이 깨뜨리는 C#·Java 구문은 거부하고 같은 문자가 보존되면 정렬한다', async (t) => {
+  const dir = await workspace(t);
+  for (const [name, code] of [
+    ['raw.cs', 'class A{string s="""x  "q"  y""";}'],
+    ['interpolated.cs', 'class A{string s=$$"""{{a}}  x""";}'],
+    ['utf8.cs', 'class A{var s="a"u8;}'],
+    ['Sealed.java', 'sealed interface S permits A{}\nnon-sealed class A implements S{}'],
+  ]) {
+    await assert.rejects(formatText(code, join(dir, name)), /손상/, name);
+  }
+  const verbatim = await formatText(
+    'class A{string s=@"say ""hi""";string u="u8";}',
+    join(dir, 'ok.cs'),
+  );
+  assert.match(verbatim, /@"say ""hi"""/);
+  assert.match(verbatim, /"u8"/);
+});
+
 test('PHP 닫는 태그 뒤의 출력에 공백과 개행을 더하거나 빼지 않는다', async (t) => {
   const dir = await workspace(t);
   for (const tail of ['안녕', '안녕   ', '안녕\n\n', '   ', '']) {

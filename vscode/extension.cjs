@@ -123,7 +123,8 @@ function activate(context) {
         return [vscode.TextEdit.replace(range, formatted)];
       } catch (error) {
         if (!token.isCancellationRequested) {
-          void vscode.window.showErrorMessage(`FixFmt: ${error.message}`);
+          // 알림은 [글자](command:…)를 클릭 시 실행되는 링크로 그린다. 파일 내용이 섞인 오류문에서 링크 문법을 끊는다.
+          void vscode.window.showErrorMessage(`FixFmt: ${error.message.replaceAll('](', '] (')}`);
         }
         return [];
       }

@@ -188,6 +188,17 @@ test('종료 코드 2의 stderr 오류를 표시하고 편집을 반환하지 �
   assert.deepEqual(harness.errors, ['FixFmt: 구문 오류: 1행']);
 });
 
+test('오류 알림에 섞인 파일 내용이 실행 가능한 명령 링크가 되지 않는다', async () => {
+  const harness = setup();
+  const result = harness.format(document());
+  const frame = '> 1 | x [자세히](command:workbench.action.terminal.sendSequence?%7B%7D)\n';
+  close(harness.children[0], '', 2, frame);
+  assert.equal((await result).length, 0);
+  assert.equal(harness.errors.length, 1);
+  // VS Code 알림이 링크를 인식하는 정규식이다.
+  assert.doesNotMatch(harness.errors[0], /\[([^\]]+)\]\(((?:https?:\/\/|command:|file:)[^)\s]+)/i);
+});
+
 test('비정상 종료와 프로세스 실행 오류를 처리한다', async () => {
   for (const state of ['exit', 'signal', 'error', 'throw', 'stdin']) {
     const harness = setup(

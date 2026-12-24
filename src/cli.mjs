@@ -49,6 +49,8 @@ const excludedDirectories = new Set([
   '.turbo',
   '.parcel-cache',
 ]);
+// 프로젝트 폴더 이름으로도 쓰여 직접 지정하면 순회하는 이름이다. 나머지 제외 폴더는 항상 건너뛴다.
+const explicitDirectories = new Set(['build', 'dist', 'target', 'env']);
 const lockNames = new Set([
   'package-lock.json',
   'npm-shrinkwrap.json',
@@ -122,14 +124,16 @@ function decodeSource(bytes, filename) {
   }
 }
 
-function excluded(filename, isDirectory) {
+function excluded(filename, isDirectory, explicit = false) {
   const basename = path.basename(filename).toLowerCase();
-  if (isDirectory) return excludedDirectories.has(basename);
+  if (isDirectory) {
+    return excludedDirectories.has(basename) && !(explicit && explicitDirectories.has(basename));
+  }
   return (
     basename === '.fixfmt.json' ||
     lockNames.has(basename) ||
     basename.endsWith('.lock') ||
-    /(?:^|\.)min\./i.test(basename)
+    /\.min\./i.test(basename)
   );
 }
 
@@ -176,7 +180,7 @@ async function* walk(filename, rules, explicit = false) {
   const info = await fs.lstat(filename);
   if (info.isSymbolicLink()) return;
   const directory = info.isDirectory();
-  if (excluded(filename, directory) || isIgnored(filename, directory, rules)) return;
+  if (excluded(filename, directory, explicit) || isIgnored(filename, directory, rules)) return;
   if (directory) {
     const nestedRules = await addIgnore(filename, rules);
     const entries = await fs.readdir(filename);

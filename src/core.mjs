@@ -63,6 +63,8 @@ const validators = {
   semi: (b) => typeof b === 'boolean',
   braceStyle: (s) => ['same-line', 'next-line'].includes(s),
 };
+// clang-format이 이 구문을 여러 토큰으로 쪼개 공백을 넣으면 컴파일되지 않는 코드가 된다.
+const fragileSyntax = { csharp: /"""|"u8\b/gi, java: /\bnon-sealed\b/g };
 function validate(options, scope = '') {
   if (!options || typeof options !== 'object' || Array.isArray(options)) {
     throw new Error((scope || '설정') + ' 값은 JSON 객체여야 합니다.');
@@ -144,6 +146,10 @@ export async function formatText(source, filename, overrides = {}) {
   if (input.includes('\r\n') && /(?<!\r)\n/.test(input)) {
     throw new Error('LF와 CRLF가 섞여 있어 원본 보호를 위해 정렬하지 않습니다.');
   }
+  // 단독 CR은 엔진마다 줄바꿈이나 문자열 데이터로 달리 해석해 값이 바뀔 수 있다.
+  if (/\r(?!\n)/.test(input)) {
+    throw new Error('단독 CR 줄바꿈이 있어 원본 보호를 위해 정렬하지 않습니다.');
+  }
   const eol = input.match(/\r?\n/)?.[0] ?? '\n';
   const normalize = (s) => s.replaceAll('\r\n', '\n');
   const once = async (text) => {
@@ -159,6 +165,12 @@ export async function formatText(source, filename, overrides = {}) {
   };
   const original = normalize(input);
   const formatted = await once(original);
+  const fragile = fragileSyntax[id];
+  if (fragile && original.match(fragile)?.length !== formatted.match(fragile)?.length) {
+    throw new Error(
+      'C# 원시 문자열·u8 문자열이나 Java non-sealed 구문이 손상되어 정렬하지 않습니다.',
+    );
+  }
   if (original !== formatted && (await once(formatted)) !== formatted) {
     throw new Error('반복 포맷 결과가 달라 변경을 중단했습니다.');
   }

@@ -81,6 +81,21 @@ test('폴더 순회는 gitignore, 중첩 gitignore, 생성물과 잠금 파일�
   );
 });
 
+test('직접 지정한 build 폴더와 min.js는 검사하고 node_modules는 직접 지정해도 건너뛴다', async (t) => {
+  const root = path.join(await workspace(t), 'build');
+  await fs.mkdir(path.join(root, 'node_modules'), { recursive: true });
+  for (const name of ['min.js', 'lib.min.js', 'node_modules/dep.js']) {
+    await fs.writeFile(path.join(root, name), unformatted);
+  }
+  const result = run(root, ['--check', '.']);
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stdout, /[\\/]min\.js$/m);
+  assert.doesNotMatch(result.stdout, /lib\.min\.js|dep\.js/);
+  const dependencies = run(root, ['--check', 'node_modules']);
+  assert.equal(dependencies.status, 0, dependencies.stderr);
+  assert.equal(dependencies.stdout, '');
+});
+
 test('stdin은 전달한 경로의 파일을 읽지 않고 정렬 결과만 반환한다', async (t) => {
   const directory = await workspace(t);
   const filename = path.join(directory, 'missing.js');
@@ -118,6 +133,7 @@ test('데이터를 포함하는 구문과 혼합 줄바꿈은 쓰기 시 원본 
     'data.php': '<?php __halt_compiler();DATA',
     'concat.sql': "SELECT 'abc'\r\n  'def';",
     'mixed.php': '<?php echo 1;?>\r\na\nb',
+    'lone-cr.php': '<?php\n$a = <<<EOT\nx\ry\nEOT;\n',
   };
   for (const [name, input] of Object.entries(samples)) {
     const file = path.join(directory, name);
